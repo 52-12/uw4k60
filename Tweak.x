@@ -30,6 +30,7 @@
 #import <objc/runtime.h>
 #import <mach-o/dyld.h>
 #import <sys/sysctl.h>
+#import <os/lock.h>
 #import <dlfcn.h>
 #import <substrate.h>
 
@@ -39,9 +40,18 @@ static BOOL UW4K60IsSupportedDevice(void) {
 	dispatch_once(&once, ^{
 		char buf[32] = {0};
 		size_t len = sizeof(buf) - 1;
-		if (sysctlbyname("hw.model", buf, &len, NULL, 0) == 0) {
+		// hw.machine is the product type ("iPhone14,5"); hw.model is the board id ("D17AP").
+		if (sysctlbyname("hw.machine", buf, &len, NULL, 0) == 0) {
 			NSString *model = [NSString stringWithUTF8String:buf];
-			supported = [model isEqualToString:@"iPhone14,5"]; // iPhone 13 (D17)
+			supported = [model isEqualToString:@"iPhone14,5"];
+		}
+		if (!supported) {
+			memset(buf, 0, sizeof(buf));
+			len = sizeof(buf) - 1;
+			if (sysctlbyname("hw.model", buf, &len, NULL, 0) == 0) {
+				NSString *board = [NSString stringWithUTF8String:buf];
+				supported = [board isEqualToString:@"D17AP"]; // iPhone 13 (D17) board id
+			}
 		}
 	});
 	return supported;
@@ -135,14 +145,18 @@ static void UW4K60ClearCaptureSourceCache(void) {
 %end
 %end
 
+static os_unfair_lock sUW4K60InstallLock = OS_UNFAIR_LOCK_INIT;
 static BOOL sUW4K60ClientHooked, sUW4K60DaemonHooked;
 
 static void UW4K60InstallClientHooks(void) {
 	if (sUW4K60ClientHooked) return;
-	if (!objc_getClass("CAMCaptureCapabilities")) return;
-	sUW4K60ClientHooked = YES;
-	%init(Client);
-	NSLog(@"[UW4K60] client hooks installed");
+	os_unfair_lock_lock(&sUW4K60InstallLock);
+	if (!sUW4K60ClientHooked && objc_getClass("CAMCaptureCapabilities")) {
+		%init(Client);
+		sUW4K60ClientHooked = YES;
+		NSLog(@"[UW4K60] client hooks installed");
+	}
+	os_unfair_lock_unlock(&sUW4K60InstallLock);
 }
 
 static void UW4K60ClientImageAdded(const struct mach_header *mh, intptr_t slide) {
@@ -172,9 +186,19 @@ static void UW4K60DaemonImageAdded(const struct mach_header *mh, intptr_t slide)
 			UW4K60ClearCaptureSourceCache();
 			UW4K60InstallDaemonHooks();
 			if (!sUW4K60DaemonHooked) _dyld_register_func_for_add_image(UW4K60DaemonImageAdded);
-		} else if (objc_getClass("CAMCaptureCapabilities")) {
+		} else {
+			// CameraUI may not be loaded yet when we are injected (the injector runs before
+			// framework initialisers), so CAMCaptureCapabilities can appear later. Try now,
+			// register for image loads, and poll briefly on the main queue as a fallback.
 			UW4K60InstallClientHooks();
-			if (!sUW4K60ClientHooked) _dyld_register_func_for_add_image(UW4K60ClientImageAdded);
+			if (!sUW4K60ClientHooked) {
+				_dyld_register_func_for_add_image(UW4K60ClientImageAdded);
+				for (int i = 1; i <= 40 && !sUW4K60ClientHooked; i++) {
+					dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.05 * NSEC_PER_SEC * i)), dispatch_get_main_queue(), ^{
+						UW4K60InstallClientHooks();
+					});
+				}
+			}
 		}
 	}
 }
