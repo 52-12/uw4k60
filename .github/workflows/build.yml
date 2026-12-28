@@ -2,8 +2,12 @@ name: Build
 
 on:
   push:
+    branches: [main]
   pull_request:
   workflow_dispatch:
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -32,10 +36,19 @@ jobs:
         run: |
           chmod +x layout/DEBIAN/postinst layout/DEBIAN/postrm
           make package FINALPACKAGE=1
+          ls -l packages/
 
-      - name: Upload package
+      - name: Upload package artifact
         uses: actions/upload-artifact@v4
         with:
           name: uw4k60-deb
           path: packages/*.deb
           if-no-files-found: error
+
+      - name: Publish rolling release
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "Latest build" --notes "Automated build from the latest main commit (rootless arm64 + arm64e .deb)."
+          gh release upload latest packages/*.deb --clobber
