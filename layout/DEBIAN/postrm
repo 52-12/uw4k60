@@ -1,0 +1,9 @@
+#!/bin/sh
+case "$1" in
+remove|purge)
+	rm -f /var/mobile/Library/Preferences/com.apple.cameracapture.volatile.plist
+	killall -9 cfprefsd 2>/dev/null
+	killall -9 mediaserverd cameracaptured Camera 2>/dev/null
+	;;
+esac
+exit 0

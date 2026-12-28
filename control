@@ -1,0 +1,9 @@
+Package: com.cameratweak.uw4k60
+Name: UW4K60
+Version: 0.1.0
+Architecture: iphoneos-arm64
+Description: Enables ultra-wide (0.5x) zoom-out during 4K 60 fps video recording on iPhone 13 (iOS 16.1).
+Maintainer: cameratweak
+Author: cameratweak
+Section: Tweaks
+Depends: mobilesubstrate, firmware (>= 15.0)
